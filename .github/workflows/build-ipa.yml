@@ -1,0 +1,141 @@
+name: Build Sinh Store iOS IPA
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    runs-on: macos-15-intel
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Prepare Sinh Store official AppIcon and LaunchLogo
+        run: |
+          mkdir -p Resources/Assets.xcassets/AppIcon.appiconset
+          mkdir -p Resources/Assets.xcassets/LaunchLogo.imageset
+
+          if [ -f "Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png" ] && [ -f "Resources/Assets.xcassets/LaunchLogo.imageset/LaunchLogo.png" ]; then
+            echo "Using committed AppIcon.png and LaunchLogo.png"
+            exit 0
+          fi
+
+          curl -fsSL "https://iphonebaclieu.com/noi_bo/hinh/icon-512.png" -o /tmp/sinhstore-src.png
+
+          cat <<'SWIFT' > /tmp/render_icon.swift
+          import AppKit
+          import Foundation
+
+          func renderOpaque(inputPath: String, outputPath: String, size: Int) {
+              guard let src = NSImage(contentsOfFile: inputPath) else {
+                  fputs("Failed to load image\n", stderr)
+                  exit(1)
+              }
+              let rep = NSBitmapImageRep(
+                  bitmapDataPlanes: nil,
+                  pixelsWide: size,
+                  pixelsHigh: size,
+                  bitsPerSample: 8,
+                  samplesPerPixel: 3,
+                  hasAlpha: false,
+                  isPlanar: false,
+                  colorSpaceName: .deviceRGB,
+                  bytesPerRow: 0,
+                  bitsPerPixel: 0
+              )!
+              NSGraphicsContext.saveGraphicsState()
+              let ctx = NSGraphicsContext(bitmapImageRep: rep)!
+              ctx.imageInterpolation = .high
+              NSGraphicsContext.current = ctx
+              NSColor.white.setFill()
+              NSRect(x: 0, y: 0, width: size, height: size).fill()
+              src.draw(
+                  in: NSRect(x: 0, y: 0, width: size, height: size),
+                  from: .zero,
+                  operation: .sourceOver,
+                  fraction: 1.0
+              )
+              NSGraphicsContext.restoreGraphicsState()
+              let pngData = rep.representation(using: .png, properties: [:])!
+              try! pngData.write(to: URL(fileURLWithPath: outputPath))
+          }
+
+          renderOpaque(
+              inputPath: "/tmp/sinhstore-src.png",
+              outputPath: "Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
+              size: 1024
+          )
+          renderOpaque(
+              inputPath: "/tmp/sinhstore-src.png",
+              outputPath: "Resources/Assets.xcassets/LaunchLogo.imageset/LaunchLogo.png",
+              size: 512
+          )
+          print("Rendered opaque Sinh Store AppIcon (1024x1024) and LaunchLogo (512x512)")
+          SWIFT
+
+          swift /tmp/render_icon.swift
+
+      - name: Install XcodeGen
+        run: |
+          if curl -fsSL "https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip" -o /tmp/xcodegen.zip; then
+            unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen_bin
+            if [ -x /tmp/xcodegen_bin/xcodegen/bin/xcodegen ]; then
+              sudo cp /tmp/xcodegen_bin/xcodegen/bin/xcodegen /usr/local/bin/xcodegen
+              sudo cp -R /tmp/xcodegen_bin/xcodegen/share /usr/local/share/ 2>/dev/null || true
+            fi
+          fi
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Build unsigned iOS .app (ARM64)
+        run: |
+          xcodebuild \
+            -project SinhStore.xcodeproj \
+            -scheme SinhStore \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package SinhStore.ipa
+        run: |
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/SinhStore.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "ERROR: Built .app bundle not found at $APP_PATH"
+            exit 1
+          fi
+
+          rm -rf build/ipa build/SinhStore.ipa
+          mkdir -p build/ipa/Payload
+          cp -R "$APP_PATH" build/ipa/Payload/SinhStore.app
+
+          echo "Verifying Mach-O ARM64 executable:"
+          file "build/ipa/Payload/SinhStore.app/SinhStore"
+
+          (cd build/ipa && zip -r -q ../SinhStore.ipa Payload)
+          ls -lh build/SinhStore.ipa
+
+      - name: Upload SinhStore.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SinhStore-IPA
+          path: build/SinhStore.ipa
+          retention-days: 30
