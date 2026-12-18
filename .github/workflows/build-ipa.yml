@@ -28,41 +28,50 @@ jobs:
           curl -fsSL "https://iphonebaclieu.com/noi_bo/hinh/icon-512.png" -o /tmp/sinhstore-src.png
 
           cat <<'SWIFT' > /tmp/render_icon.swift
-          import AppKit
+          import CoreGraphics
           import Foundation
+          import ImageIO
 
           func renderOpaque(inputPath: String, outputPath: String, size: Int) {
-              guard let src = NSImage(contentsOfFile: inputPath) else {
-                  fputs("Failed to load image\n", stderr)
+              let inURL = URL(fileURLWithPath: inputPath) as CFURL
+              guard let src = CGImageSourceCreateWithURL(inURL, nil),
+                    let cgImg = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
+                  fputs("Failed to load source PNG\n", stderr)
                   exit(1)
               }
-              let rep = NSBitmapImageRep(
-                  bitmapDataPlanes: nil,
-                  pixelsWide: size,
-                  pixelsHigh: size,
-                  bitsPerSample: 8,
-                  samplesPerPixel: 3,
-                  hasAlpha: false,
-                  isPlanar: false,
-                  colorSpaceName: .deviceRGB,
+              let cs = CGColorSpaceCreateDeviceRGB()
+              guard let ctx = CGContext(
+                  data: nil,
+                  width: size,
+                  height: size,
+                  bitsPerComponent: 8,
                   bytesPerRow: 0,
-                  bitsPerPixel: 0
-              )!
-              NSGraphicsContext.saveGraphicsState()
-              let ctx = NSGraphicsContext(bitmapImageRep: rep)!
-              ctx.imageInterpolation = .high
-              NSGraphicsContext.current = ctx
-              NSColor.white.setFill()
-              NSRect(x: 0, y: 0, width: size, height: size).fill()
-              src.draw(
-                  in: NSRect(x: 0, y: 0, width: size, height: size),
-                  from: .zero,
-                  operation: .sourceOver,
-                  fraction: 1.0
-              )
-              NSGraphicsContext.restoreGraphicsState()
-              let pngData = rep.representation(using: .png, properties: [:])!
-              try! pngData.write(to: URL(fileURLWithPath: outputPath))
+                  space: cs,
+                  bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+              ) else {
+                  fputs("Failed to create CGContext\n", stderr)
+                  exit(1)
+              }
+              ctx.interpolationQuality = .high
+              ctx.setFillColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+              ctx.fill(CGRect(x: 0, y: 0, width: size, height: size))
+              ctx.draw(cgImg, in: CGRect(x: 0, y: 0, width: size, height: size))
+
+              guard let outImg = ctx.makeImage(),
+                    let dest = CGImageDestinationCreateWithURL(
+                        URL(fileURLWithPath: outputPath) as CFURL,
+                        "public.png" as CFString,
+                        1,
+                        nil
+                    ) else {
+                  fputs("Failed to create PNG destination\n", stderr)
+                  exit(1)
+              }
+              CGImageDestinationAddImage(dest, outImg, nil)
+              if !CGImageDestinationFinalize(dest) {
+                  fputs("Failed to write PNG\n", stderr)
+                  exit(1)
+              }
           }
 
           renderOpaque(
